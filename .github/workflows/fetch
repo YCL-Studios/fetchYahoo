@@ -1,0 +1,101 @@
+name: fetch-index-csv
+
+# Fetch the eight global equity indices from Yahoo Finance and publish the
+# result as a downloadable zip archive. The workflow is deliberately
+# self-contained: it clones nothing but this repository, installs only
+# yfinance and pandas, and writes every artifact into ./dist.
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: 'Window start (inclusive), YYYY-MM-DD'
+        required: false
+        default: '2015-01-01'
+      end:
+        description: 'Window end (exclusive), YYYY-MM-DD; empty means tomorrow UTC'
+        required: false
+        default: ''
+  schedule:
+    # 02:17 UTC daily. An off-peak minute avoids the top-of-hour queue.
+    - cron: '17 2 * * *'
+
+# Cancel a queued run when a newer commit or manual trigger supersedes it.
+concurrency:
+  group: fetch-index-csv
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    name: download and pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install yfinance pandas
+
+      - name: Fetch indices and build archive
+        id: fetch
+        env:
+          # Forwarded explicitly so the script can be extended to honour a
+          # proxy without editing the workflow.
+          FETCH_START: ${{ github.event.inputs.start || '2015-01-01' }}
+          FETCH_END: ${{ github.event.inputs.end }}
+        run: |
+          set -euo pipefail
+          END_ARG="--end ${FETCH_END}"
+          if [ -z "${FETCH_END}" ]; then
+            END_ARG=""
+          fi
+          python scripts/fetch_indices.py --start "${FETCH_START}" ${END_ARG} --out-dir dist
+
+          ARCHIVE=$(ls -1 dist/*.zip | head -n1)
+          echo "archive=${ARCHIVE}" >>"$GITHUB_OUTPUT"
+          echo "size=$(du -h "${ARCHIVE}" | cut -f1)" >>"$GITHUB_OUTPUT"
+          echo "files=$(unzip -l "${ARCHIVE}" | tail -n1)" >>"$GITHUB_OUTPUT"
+
+      - name: Verify archive contents
+        run: |
+          set -euo pipefail
+          ls -l dist
+          unzip -l "${{ steps.fetch.outputs.archive }}"
+          test "$(unzip -Z1 "${{ steps.fetch.outputs.archive }}" | grep -c '\.csv$')" -eq 8
+
+      - name: Upload archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: index-csv-${{ github.run_id }}
+          path: dist/*.zip
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Summarize run
+        if: always()
+        run: |
+          {
+            echo "## Index fetch"
+            echo
+            echo "- archive: \`${{ steps.fetch.outputs.archive }}\`"
+            echo "- size: ${{ steps.fetch.outputs.size }}"
+            echo "- contents: ${{ steps.fetch.outputs.files }}"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Notify on failure
+        if: failure()
+        run: |
+          echo "::warning::Index fetch failed. Check the log above; a 403 from Yahoo usually means rate limiting."
