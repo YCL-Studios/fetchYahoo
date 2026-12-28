@@ -34,7 +34,7 @@ jobs:
 
       - name: Fetch Yahoo indices
         run: >
-          python .github/scripts/fetch_yahoo_indices.py
+          python .github/scripts/fetch_indices.py
           --start ${{ github.event.inputs.start }}
           --end ${{ github.event.inputs.end }}
           --out-dir data/raw
