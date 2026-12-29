@@ -1,6 +1,16 @@
 name: fetch-yahoo-indices
 
 on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: 'Start date'
+        type: string
+        default: '2015-01-01'
+      end:
+        description: 'End date'
+        type: string
+        default: '2026-12-23'
   repository_dispatch:
     types: [fetch-yahoo]
 
