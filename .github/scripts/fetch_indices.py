@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Download daily OHLCV history for nine global indices from Yahoo Finance
+"""Download daily OHLCV history for eight global indices from Yahoo Finance
 and save each one as an individual CSV file.
 
 Only three things happen here:
-  1. Download the nine tickers defined in INDICES.
+  1. Download the eight tickers defined in INDICES.
   2. Normalise each frame to Date/Open/High/Low/Close/Adj_Close/Volume.
   3. Write one CSV per index into the output directory.
+
+The CSI 300 is deliberately not part of this job. Yahoo only carries
+000300.SS from 2021 onwards, which cannot cover the 2015 study window, so
+that series is pulled from Sina by download_data.py instead and never
+appears in the artifact.
 
 The defaults match download_data.py: the pull opens half a year before the
 study window so the first study day already has 20/60-day rolling features,
@@ -31,11 +36,6 @@ INDICES = {
     "dax": "^GDAXI",
     "cac40": "^FCHI",
     "kospi": "^KS11",
-    # ^HS300 tracks the published CSI 300 index level directly and pays
-    # essentially no dividend, so Close and Adj_Close coincide. Pulling it
-    # from the same source as the other eight keeps every series on one
-    # column contract and one timezone rule.
-    "csi300": "^HS300",
 }
 
 # Volume is optional: index series occasionally ship without it, and a
@@ -142,7 +142,7 @@ def download_one(ticker, start, end):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Download the nine Yahoo Finance index CSVs."
+        description="Download the eight Yahoo Finance index CSVs."
     )
     parser.add_argument(
         "--start", default="2014-06-01",
@@ -175,15 +175,3 @@ def main():
 
         path = out_dir / f"{name}.csv"
         df.to_csv(path, index=False, date_format="%Y-%m-%d")
-        print(f"saved {path.name}: {len(df)} rows", flush=True)
-
-    if failed:
-        print(f"failed indices: {failed}", flush=True)
-        return 1
-
-    print("all nine indices downloaded", flush=True)
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
