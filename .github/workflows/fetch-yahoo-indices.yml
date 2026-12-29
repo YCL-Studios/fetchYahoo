@@ -1,0 +1,65 @@
+name: fetch-yahoo-indices
+
+# Triggered with `gh api .../dispatches -f event_type=fetch-yahoo`
+on:
+  repository_dispatch:
+    types: [fetch-yahoo]
+  # keeps the "Run workflow" button available for manual test runs
+  workflow_dispatch:
+    inputs:
+      start:
+        description: 'Start date YYYY-MM-DD'
+        type: string
+        default: '2014-12-01'
+      end:
+        description: 'End date YYYY-MM-DD'
+        type: string
+        default: '2026-12-31'
+
+# One run at a time. Dispatches must never cancel each other: the caller
+# waits for a single run and reads all eight CSVs out of its artifact.
+concurrency:
+  group: fetch-yahoo-indices
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: 1
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install --upgrade pip && pip install yfinance pandas
+
+      - name: Fetch eight Yahoo indices
+        env:
+          START: ${{ github.event.client_payload.start || github.event.inputs.start || '2014-12-01' }}
+          END: ${{ github.event.client_payload.end || github.event.inputs.end || '2026-12-31' }}
+        run: python .github/scripts/fetch_indices.py --start "$START" --end "$END" --out-dir data/raw
+
+      - name: List downloaded files
+        if: always()
+        run: ls -l data/raw/
+
+      - name: Upload index CSVs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yahoo-indices
+          path: data/raw/*.csv
+          retention-days: 30
+          if-no-files-found: warn
