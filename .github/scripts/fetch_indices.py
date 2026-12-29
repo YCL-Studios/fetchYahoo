@@ -175,3 +175,15 @@ def main():
 
         path = out_dir / f"{name}.csv"
         df.to_csv(path, index=False, date_format="%Y-%m-%d")
+        print(f"wrote {path} ({len(df)} rows)", flush=True)
+
+    if failed:
+        print(f"FAILED: {failed}", flush=True)
+        return 1
+
+    print(f"done: {len(INDICES)} index file(s) in {out_dir}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
