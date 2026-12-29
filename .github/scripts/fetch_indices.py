@@ -4,12 +4,13 @@ and save each one as an individual CSV file.
 
 Only three things happen here:
   1. Download the eight tickers defined in INDICES.
-  2. Normalise each frame to Date/Open/High/Low/Close/Volume.
+  2. Normalise each frame to Date/Open/High/Low/Close/Adj_Close/Volume.
   3. Write one CSV per index into the output directory.
 """
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -26,9 +27,74 @@ INDICES = {
     "kospi": "^KS11",
 }
 
-REQUIRED_COLS = ["Date", "Open", "High", "Low", "Close", "Volume"]
+# Volume is optional: index series occasionally ship without it, and a
+# missing volume column must not fail the whole index.
+REQUIRED_COLS = ["Date", "Open", "High", "Low", "Close"]
+OUTPUT_COLS = ["Date", "Open", "High", "Low", "Close", "Adj_Close", "Volume"]
 
 DATE_ALIASES = ("date", "index", "datetime", "time")
+
+ATTEMPTS = 2
+RETRY_SLEEP = 5
+
+
+def _fetch_raw(ticker, start, end):
+    """Call yfinance with a short retry loop.
+
+    A single rate-limit or DNS hiccup should not cost us an entire index,
+    so the request is retried once with a pause before giving up.
+    """
+    last_exc = None
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            raw = yf.download(
+                ticker,
+                start=start,
+                end=end,
+                auto_adjust=False,
+                progress=False,
+            )
+            if raw is not None and not raw.empty:
+                return raw
+            last_exc = RuntimeError(f"{ticker}: empty dataframe")
+        except Exception as exc:
+            last_exc = exc
+        if attempt < ATTEMPTS:
+            time.sleep(RETRY_SLEEP * attempt)
+    raise last_exc
+
+
+def _flatten_columns(df):
+    """Drop the ticker level from a MultiIndex column axis.
+
+    Yahoo has been returning ("Close", "^GSPC") even for a single ticker,
+    so only level zero carries the field name we care about.
+    """
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    df.columns = [str(c).strip() for c in df.columns]
+    return df
+
+
+def _find_date_column(df, ticker):
+    lookup = {str(c).strip().lower(): c for c in df.columns}
+    date_col = next((lookup[a] for a in DATE_ALIASES if a in lookup), None)
+    if date_col is None:
+        raise RuntimeError(f"{ticker}: no date column found, got {list(df.columns)}")
+    return date_col
+
+
+def _normalise_dates(series):
+    """Convert to tz-naive midnight timestamps without shifting the day.
+
+    `pd.to_datetime(..., utc=True)` would reinterpret a local-midnight
+    index as UTC and then strip the zone, moving the date backwards for
+    positive offsets. Localising to naive first keeps the calendar day.
+    """
+    dates = pd.to_datetime(series)
+    if getattr(dates.dt, "tz", None) is not None:
+        dates = dates.dt.tz_localize(None)
+    return dates.dt.normalize()
 
 
 def download_one(ticker, start, end):
@@ -39,49 +105,28 @@ def download_one(ticker, start, end):
     one layout, flatten everything to plain columns first and then hunt for
     whichever column actually holds the dates.
     """
-    raw = yf.download(
-        ticker,
-        start=start,
-        end=end,
-        auto_adjust=False,
-        progress=False,
-    )
+    raw = _fetch_raw(ticker, start, end)
 
-    if raw is None or raw.empty:
-        raise RuntimeError(f"{ticker}: empty dataframe")
-
-    df = raw.copy()
-
-    # Yahoo has been returning a MultiIndex on the column axis, e.g.
-    # ("Close", "^GSPC").  Keep the field name, drop the ticker level.
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-
-    # Push the dates out of the index.  If the index had no name pandas
-    # calls the new column "index", which is why the alias list below
-    # accepts it.
-    df = df.reset_index()
-    df.columns = [str(c).strip() for c in df.columns]
-
-    lookup = {str(c).strip().lower(): c for c in df.columns}
-    date_col = next((lookup[a] for a in DATE_ALIASES if a in lookup), None)
-    if date_col is None:
-        raise RuntimeError(
-            f"{ticker}: no date column found, got {list(df.columns)}"
-        )
-
-    df = df.rename(columns={date_col: "Date"})
+    df = _flatten_columns(raw.copy()).reset_index()
+    df = df.rename(columns={_find_date_column(df, ticker): "Date"})
 
     missing = [c for c in REQUIRED_COLS if c not in df.columns]
     if missing:
         raise RuntimeError(f"{ticker}: missing columns {missing}")
 
-    df = df[REQUIRED_COLS].copy()
-    df["Date"] = pd.to_datetime(df["Date"], utc=True).dt.tz_localize(None)
-    df = df.dropna(subset=["Date"]).drop_duplicates(subset=["Date"])
-    df = df.sort_values("Date").reset_index(drop=True)
+    # Adj Close is what the downstream correlation uses; fall back to Close
+    # when Yahoo omits it so the column contract stays stable.
+    if "Adj Close" not in df.columns:
+        df["Adj Close"] = df["Close"]
+    df = df.rename(columns={"Adj Close": "Adj_Close"})
 
-    return df
+    if "Volume" not in df.columns:
+        df["Volume"] = 0
+
+    df = df[OUTPUT_COLS].copy()
+    df["Date"] = _normalise_dates(df["Date"])
+    df = df.dropna(subset=["Date"]).drop_duplicates(subset=["Date"], keep="last")
+    return df.sort_values("Date").reset_index(drop=True)
 
 
 def main():
